@@ -1,5 +1,5 @@
 # Companies to watch. Each needs the ATS ("greenhouse" | "lever" | "ashby" | "smartrecruiters" |
-# "workday" | "amazon" | "jibe" | "eightfold") and the board slug (the part after the domain in their careers URL).
+# "workday" | "amazon" | "jibe" | "eightfold" | "workable") and the board slug (the part after the domain in their careers URL).
 # workday: slug = the whole careers URL, e.g. "https://acme.wd5.myworkdayjobs.com/External"
 # amazon:  slug = job categories, e.g. "software-development" (or "all"); jibe: slug = the careers site host
 # eightfold: slug = the careers search URL with domain and filters (see docs/find-jobs.md#add-a-company)
@@ -274,10 +274,9 @@ slug = "kahoot"
 enabled = false  # slug not found
 
 [[company]]
-name = "Mercari (JP)"
-ats = "lever"
+name = "Mercari"
+ats = "workable"
 slug = "mercari"
-enabled = false  # own portal - no public API
 
 [[company]]
 name = "SmartNews (JP)"

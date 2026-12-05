@@ -426,6 +426,33 @@ def fetch_amazon(slug: str, company: str) -> list[dict]:
             return out
 
 
+def fetch_workable(slug: str, company: str) -> list[dict]:
+    api = f"https://apply.workable.com/api/v3/accounts/{slug}/jobs"
+    details = Details("workable", company)
+    out, body = [], {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
+    while True:
+        page = get_json(api, body)
+        for p in page.get("results") or []:
+            if p.get("state") != "published" or not title_ok(p.get("title", "")):
+                continue  # titles are filtered here, so details are only downloaded for possible matches
+            locs = p.get("locations") or [p.get("location") or {}]
+            loc = " / ".join(", ".join(x for x in (l.get("city"), l.get("country")) if x) for l in locs)
+            desc = ""
+            if details.needed(p["shortcode"]):
+                info = details.get(f"https://apply.workable.com/api/v2/accounts/{slug}/jobs/{p['shortcode']}")
+                if not info:
+                    continue  # comes back next run
+                desc = strip_html(" ".join(info.get(k) or "" for k in ("description", "requirements", "benefits")))
+            out.append(job("workable", p["shortcode"], company, p["title"], loc,
+                           f"https://apply.workable.com/{slug}/j/{p['shortcode']}/", desc, p.get("published"),
+                           remote=p.get("remote"), country=detect_country(loc, locs[0].get("countryCode"))))
+        if not page.get("nextPage"):
+            break
+        body["token"] = page["nextPage"]
+    details.done()
+    return out
+
+
 def fetch_eightfold(slug: str, company: str) -> list[dict]:
     """Careers sites built on Eightfold (e.g. Microsoft). slug = the site's search URL with its company domain and
     any filters, e.g. "https://apply.careers.microsoft.com/careers?domain=microsoft.com&profession=software engineering"."""
@@ -491,7 +518,7 @@ def fetch_jibe(slug: str, company: str) -> list[dict]:
 
 ADAPTERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby,
             "smartrecruiters": fetch_smartrecruiters, "workday": fetch_workday, "amazon": fetch_amazon,
-            "jibe": fetch_jibe, "eightfold": fetch_eightfold}
+            "jibe": fetch_jibe, "eightfold": fetch_eightfold, "workable": fetch_workable}
 
 
 # ---------------------------------------------------------------- store

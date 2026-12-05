@@ -38,6 +38,7 @@ Add a block to [`companies.toml`](../profile-template/companies.toml), then chec
 | `jobs.lever.co/acme` | `lever` | `acme` |
 | `jobs.ashbyhq.com/acme` | `ashby` | `acme` |
 | `jobs.smartrecruiters.com/acme` | `smartrecruiters` | `acme` |
+| `apply.workable.com/acme` | `workable` | `acme` |
 | `acme.wd5.myworkdayjobs.com/External` | `workday` | the whole URL: `https://acme.wd5.myworkdayjobs.com/External` |
 | `amazon.jobs` | `amazon` | job categories, e.g. `software-development` (or `all`) |
 | a careers site with `/api/jobs` (Jibe, e.g. `careers.amd.com`) | `jibe` | the site: `careers.amd.com` |
