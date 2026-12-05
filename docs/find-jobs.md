@@ -43,6 +43,8 @@ Add a block to [`companies.toml`](../profile-template/companies.toml), then chec
 | a careers site with `/api/jobs` (Jibe, e.g. `careers.amd.com`) | `jibe` | the site: `careers.amd.com` |
 | `apply.careers.microsoft.com` (Eightfold) | `eightfold` | the search URL with the company domain and any filters: `https://apply.careers.microsoft.com/careers?domain=microsoft.com&profession=software engineering` |
 
+If a board lists jobs without a city (only "Hybrid" or "Remote"), add `country = "Japan"` (any name from the list below) to the company's block, so its jobs still count for that country.
+
 Some companies can't be read automatically: their site blocks tools or has no public job list (e.g. Google, Tesla). Check those by hand, or set up the job alerts on their careers site.
 
 ## Good to know

@@ -586,6 +586,8 @@ def main() -> None:
                                  (f"{c['ats']}:{c['slug']}", str(e)))
                     conn.commit()
                 continue
+            for j in jobs:  # boards that list only "Hybrid"/"Remote": country from companies.toml
+                j["country"] = j["country"] or c.get("country")
             kept = [j for j in jobs if keep(j, args.all_locations, targets)]
             if args.probe:
                 print(f"  OK    {c['name']:<22} {len(jobs):>5} postings, {len(kept):>4} match")
