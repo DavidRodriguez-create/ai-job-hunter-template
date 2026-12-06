@@ -6,12 +6,14 @@
     python scripts/score_jobs.py --queue 15     # move the 15 best 'scored' jobs to 'queued'
     python scripts/score_jobs.py --explain 123  # breakdown for one job
     python scripts/score_jobs.py --selftest     # check the rules on example sentences
-
-Points:  stack 40 · title 20 · experience 15 · location 15 · visa 10
-Penalties: spoken language up to -25 · programming language you don't use up to -25 · specialist domain -25
+Points (fit only; defaults, change in [scoring.points]):  stack 50 · title 20 · experience 15 · location 15
+Blockers (yes/no, saved in the 'blocked' column, never queued, score unchanged): "no sponsorship" where you
+           need a visa ([visa] citizenship) · a required spoken language you can't work in (languages_spoken)
+Penalties: programming language you don't use up to -25 · specialist domain -25
            "Senior" title that doesn't closely match your CV: -8 per gap (role, core skills, years, language)
-"No sponsorship" where you need a visa caps the score at 40.
-Rules come from profile/preferences.toml ([stack], [scoring], [domains]); tweak weights here.
+Rules come from profile/preferences.toml ([stack], [scoring], [scoring.points], [domains]).
+Companies with min_score in profile/companies.toml (they limit applications) are queued only at that score.
+Every parameter: docs/scoring-parameters.md
 """
 from __future__ import annotations
 
@@ -24,11 +26,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import db  # noqa: E402
 import fetch_jobs  # noqa: E402  (country names, to spot "- London" / "(Remote US)" in titles)
+import visa  # noqa: E402  (where you need a visa, from your citizenship)
 
 ROOT = Path(__file__).resolve().parent.parent
 PREFS = tomllib.loads((ROOT / "profile" / "preferences.toml").read_text(encoding="utf-8"))
 LOC = PREFS["locations"]
-NEEDS_VISA = set(PREFS["visa"].get("needs_sponsorship", []))
 ANSWERS = tomllib.loads((ROOT / "profile" / "answers.toml").read_text(encoding="utf-8"))
 MY_YEARS = int(ANSWERS["work"].get("years_experience") or 3)
 SPOKEN = {l.title() for l in PREFS["search"].get("languages_spoken", ["English"])}
@@ -86,13 +88,35 @@ SPONSOR_NO = re.compile(r"(unable|not able|cannot|can't|do not|don't|does not|wi
                         r"not (be )?eligible for (visa |immigration )?sponsorship|"
                         r"must (already )?(be|have) (legally )?(authori[sz]ed|the right) to work|"
                         r"(security|government) clearance|US citizen|U\.S\. citizen", re.I)
-NO_SPONSOR_CAP = 40  # where you need a visa, "no sponsorship" keeps a job out of the queue whatever else it scores
 
 LANGS = ["German", "Japanese", "Dutch", "Norwegian", "Swedish", "Danish", "French", "Italian", "Korean",
          "Mandarin", "Chinese", "Portuguese", "Polish", "Hebrew", "Spanish", "Finnish", "Czech", "Turkish",
          "Arabic", "Hindi", "Russian", "Greek", "Hungarian", "Romanian"]
-LANG_RX = re.compile(r"(fluen\w*|native|business[- ]level|proficien\w*|professional)[^.\n]{0,25}?\b(" + "|".join(LANGS) + r")\b|"
-                     r"\b(" + "|".join(LANGS) + r")\b[^.\n]{0,15}?(fluency|is required|required|speaking|N1|N2|C1)", re.I)
+LANG_RX = re.compile(r"(fluen\w*|native|business[- ]level|(?:conduct|do) business in|bilingual in|proficien\w*|professional)"
+                     r"[^.\n]{0,25}?\b(" + "|".join(LANGS) + r")\b|"
+                     r"\b(" + "|".join(LANGS) + r")\b[^.\n]{0,15}?(fluency|is required|(?<!not )required|speaking|N1|N2|C1|"
+                     r"business (?:level|proficiency)|communication skills)", re.I)
+JLPT_RX = re.compile(r"\bJLPT\s*N[12]\b")   # Japanese at N1/N2 level, however the sentence is built
+
+
+_ANY_LANG = "|".join(LANGS + ["English"])
+# "Japanese or English", "English and/or Japanese", "either German or English": one of them is enough
+LANG_OR_RX = re.compile(rf"\b({_ANY_LANG})\b\s*,?\s*(?:or|and/or)\s+(?:in\s+)?({_ANY_LANG})\b", re.I)
+
+
+def required_spoken(desc: str) -> set[str]:
+    """Spoken languages the posting requires (other than English), e.g. {"Japanese"}."""
+    found = {(m[1] or m[2]).title() for m in LANG_RX.findall(desc)}
+    return (found | ({"Japanese"} if JLPT_RX.search(desc) else set())) - {"English"}
+
+
+def missing_spoken(text: str, spoken: set[str]) -> set[str]:
+    """Required languages you can't work in. "X or Y" needs only one; "X and Y" needs both."""
+    need = required_spoken(text) - spoken
+    for a, b in LANG_OR_RX.findall(text):
+        if {a.title(), b.title()} & spoken:
+            need -= {a.title(), b.title()}
+    return need
 
 # ---------------------------------------------------------------- sections of a posting
 # Headings decide how much a mention counts: requirements and duties fully, nice-to-have and company blurb less.
@@ -243,6 +267,17 @@ DOMAIN_MIN_KEYWORDS = int(SCORING.get("domain_min_keywords", 2))
 # A "Senior" job must match your CV closely: each check it fails costs senior_penalty points.
 SENIOR_PENALTY = int(SCORING.get("senior_penalty", 8))
 SENIOR_MIN_CORE = int(SCORING.get("senior_min_core", 3))
+# [scoring.points]: the most each part can give. Raise one to make it matter more (the total still stops at 100).
+# The score is fit only. Right to work and spoken language are yes/no blockers (see blockers()), not points.
+BASE_POINTS = {"stack": 40, "title": 20, "experience": 15, "location": 15}   # the scale the rules use
+DEFAULT_POINTS = {"stack": 50, "title": 20, "experience": 15, "location": 15}
+POINTS = {k: float(SCORING.get("points", {}).get(k, v)) for k, v in DEFAULT_POINTS.items()}
+if set(SCORING.get("points", {})) - set(POINTS):
+    print(f"Warning: [scoring.points] ignores {sorted(set(SCORING['points']) - set(POINTS))}; "
+          f"use {', '.join(POINTS)}", file=sys.stderr)
+# companies.toml min_score: companies that limit how often you can apply only get their best matches queued
+COMPANY_MIN_SCORE = {c["name"]: float(c["min_score"]) for c in tomllib.loads(
+    (ROOT / "profile" / "companies.toml").read_text(encoding="utf-8")).get("company", []) if "min_score" in c}
 
 
 def senior_gaps(title_tier: str, core: list[str], need: int | None, missing: dict) -> list[str]:
@@ -260,14 +295,31 @@ def senior_gaps(title_tier: str, core: list[str], need: int | None, missing: dic
     return gaps
 
 
+def texts(job: dict) -> tuple[str, dict, str, str]:
+    """(description without the company name, its sections, what it asks for, nice-to-have + company blurb)."""
+    # "At Databricks we..." shouldn't count as Databricks experience
+    desc_nc = re.sub(re.escape(job["company"].split(" (")[0]), " ", job["description"] or "", flags=re.I)
+    sec = sections(desc_nc)
+    return desc_nc, sec, f"{job['title'] or ''}\n{sec['req']}\n{sec['other']}", f"{sec['nice']}\n{sec['about']}"
+
+
+def blockers(job: dict) -> list[str]:
+    """Why you can't take this job at all, whatever the score: no right to work, or a required spoken language
+    you can't work in. Empty = not blocked. "Says nothing about visas" isn't a blocker (it shows in the reasons)."""
+    out = []
+    if visa.needs_visa(job["country"]) and SPONSOR_NO.search(job["description"] or ""):
+        out.append(f"no visa sponsorship or citizens only ({job['country']})")
+    langs = sorted(missing_spoken(texts(job)[2], SPOKEN))
+    if langs:
+        out.append("needs " + "/".join(langs))
+    return out
+
+
 def score(job: dict) -> tuple[float, str]:
+    """Fit score 0-100: your skills, the title, your years, the place. Blockers are separate (blockers())."""
     title = job["title"] or ""
     desc = job["description"] or ""
-    # "At Databricks we..." shouldn't count as Databricks experience
-    desc_nc = re.sub(re.escape(job["company"].split(" (")[0]), " ", desc, flags=re.I)
-    sec = sections(desc_nc)
-    main_text = f"{title}\n{sec['req']}\n{sec['other']}"   # what the job is and what it asks for
-    side_text = f"{sec['nice']}\n{sec['about']}"           # nice-to-have and company blurb
+    desc_nc, sec, main_text, side_text = texts(job)
     reasons = []
 
     # stack (40): a core skill counts fully where the job asks for it; only in a nice-to-have, like a stretch skill
@@ -340,24 +392,12 @@ def score(job: dict) -> tuple[float, str]:
     city = next((x for x in LOC.get("tier1_cities", []) + LOC.get("tier2_cities", []) if city_in([x], place)), None)
     reasons.append(f"loc: {c}" + (f" ({city})" if city else ""))
 
-    # visa (10)
-    no_sponsor = False
-    if c in NEEDS_VISA:
-        if SPONSOR_NO.search(desc):
-            s_visa, v, no_sponsor = 0, "no sponsorship", True
-        elif SPONSOR_YES.search(desc):
-            s_visa, v = 10, "sponsors/relocates"
-        else:
-            s_visa, v = 4, "sponsorship unclear"
-        reasons.append(f"visa: {v}")
-    else:
-        s_visa = 10
+    # visa: no points (a "no" is a blocker); the reason just says what the posting offers
+    if visa.needs_visa(c):
+        reasons.append("visa: " + ("no sponsorship" if SPONSOR_NO.search(desc) else
+                                   "sponsors/relocates" if SPONSOR_YES.search(desc) else "sponsorship unclear"))
 
-    # spoken-language penalty: required languages you don't speak (preferences.toml → languages_spoken)
-    langs = sorted({(m[1] or m[2]).title() for m in LANG_RX.findall(desc)} - SPOKEN - {"English"})
-    pen = min(25, 15 * len(langs))
-    if langs:
-        reasons.append("needs " + "/".join(langs))
+    pen = 0
 
     # programming languages the job requires and you don't use (one you're learning costs less)
     if alternatives:
@@ -382,10 +422,9 @@ def score(job: dict) -> tuple[float, str]:
             pen += SENIOR_PENALTY * len(gaps)
             reasons.append("senior, but: " + ", ".join(gaps))
 
-    total = max(0, min(100, s_stack + s_title + s_exp + s_loc + s_visa - pen))
-    if no_sponsor:
-        total = min(total, NO_SPONSOR_CAP)
-    return float(total), " | ".join(reasons)
+    parts = {"stack": s_stack, "title": s_title, "experience": s_exp, "location": s_loc}
+    gained = sum(v * POINTS[k] / BASE_POINTS[k] for k, v in parts.items())
+    return float(round(max(0, min(100, gained - pen)))), " | ".join(reasons)
 
 
 # ---------------------------------------------------------------- same role, several locations
@@ -439,6 +478,29 @@ def self_test():
         if want is not None:
             got = sorted(missing_languages(t))
             assert got == want, f"languages {got} != {want}: {t}"
+    spoken = {"Ability to conduct business in Japanese (native-level proficiency or equivalent to JLPT N1/N2)": {"Japanese"},
+              "Japanese business proficiency equivalent to JLPT N1 or N2": {"Japanese"},
+              "Bilingual in English and Japanese": {"Japanese"},
+              "Fluent German is required": {"German"},
+              "English (Business level conversational proficiency)": set(),
+              "We serve customers in Japan and Germany": set(),
+              "Language\nJapanese: Not required": set()}
+    for t, want in spoken.items():
+        assert required_spoken(t) == want, f"spoken {required_spoken(t)} != {want}: {t}"
+    me = {"English", "German"}
+    either = {"Fluent Japanese is required": {"Japanese"},
+              "Fluent Japanese or English is required": set(),
+              "Business-level English and/or Japanese": set(),
+              "Fluent English and Japanese are required": {"Japanese"},
+              "Native German speaker": set()}
+    for t, want in either.items():
+        assert missing_spoken(t, me) == want, f"missing spoken {missing_spoken(t, me)} != {want}: {t}"
+    # a blocker never changes the score: same job, with and without a language it can't be done in
+    job = {"company": "ExampleCorp", "title": "Backend Engineer", "country": None, "location": "",
+           "description": "Requirements:\n4+ years of Java and Kafka"}
+    lang = dict(job, description=job["description"] + "\nFluent Klingon and Japanese are required")
+    assert score(job)[0] == score(lang)[0] and not blockers(job), (score(job), score(lang), blockers(job))
+    assert blockers(lang) == ([] if "Japanese" in SPOKEN else ["needs Japanese"]), blockers(lang)
     same = [("ExampleCorp", "Senior Cloud Engineer - Product Metrics"),
             ("ExampleCorp", "Senior Cloud Engineer - Product Metrics (EMEA Remote)"),
             ("ExampleCorp", "Senior Cloud Engineer - Product Metrics (Remote)"),
@@ -490,21 +552,31 @@ def main():
     if args.explain:
         j = conn.execute("SELECT * FROM jobs WHERE id=?", (args.explain,)).fetchone()
         s, r = score(dict(j))
-        print(f"{j['company']} — {j['title']} ({j['country']})\nscore {s:.0f}: {r}\n{j['url']}")
+        b = blockers(dict(j))
+        print(f"{j['company']} — {j['title']} ({j['country']})\nscore {s:.0f}: {r}\n"
+              + (f"BLOCKED: {'; '.join(b)}\n" if b else "") + j["url"])
         return
 
     statuses = ("new", "scored", "queued") if args.rescore else ("new",)
     todo = conn.execute(f"SELECT * FROM jobs WHERE status IN ({','.join('?' * len(statuses))})", statuses).fetchall()
+    n_blocked = 0
     for j in todo:
         s, r = score(dict(j))
-        conn.execute("UPDATE jobs SET score=?, score_reason=? WHERE id=?", (s, r, j["id"]))
+        b = "; ".join(blockers(dict(j))) or None
+        n_blocked += bool(b)
+        conn.execute("UPDATE jobs SET score=?, score_reason=?, blocked=? WHERE id=?", (s, r, b, j["id"]))
+        if b and j["status"] == "queued":   # listed before the rule caught it: take it off the list
+            db.set_status(conn, j["id"], "scored", f"blocked: {b}")
         if j["status"] == "new":
             conn.execute("UPDATE jobs SET status='scored' WHERE id=?", (j["id"],))
             conn.execute("INSERT INTO events (job_id, from_status, to_status, note) VALUES (?, 'new', 'scored', ?)",
                          (j["id"], f"score {s:.0f}"))
+    if args.rescore:   # jobs you acted on, or that closed: only the blocked mark (for Insights); status and score stay
+        for j in conn.execute(f"SELECT * FROM jobs WHERE status NOT IN ({','.join('?' * len(statuses))})", statuses):
+            conn.execute("UPDATE jobs SET blocked=? WHERE id=?", ("; ".join(blockers(dict(j))) or None, j["id"]))
     conn.commit()
     if todo:
-        print(f"Scored {len(todo)} jobs.")
+        print(f"Scored {len(todo)} jobs ({n_blocked} blocked: no right to work or a language you don't work in).")
 
     # fill in the "Saves / month" estimate for every good match (any status), when finances.toml exists
     if (ROOT / "profile" / "finances.toml").exists():
@@ -522,16 +594,18 @@ def main():
             import viability
             min_gain = viability.MIN_GAIN
         if args.max_age_days:   # found today first; older ones (up to N days) only fill what's left
-            sql = ("SELECT *, date(fetched_at) = date('now') AS today FROM jobs WHERE status='scored' AND score >= ? "
+            sql = ("SELECT *, date(fetched_at) = date('now') AS today FROM jobs WHERE status='scored' AND blocked IS NULL AND score >= ? "
                    "AND fetched_at >= datetime('now', ?) ORDER BY today DESC, score DESC, posted_at DESC")
             params = (args.min_score, f"-{args.max_age_days} days")
         else:
-            sql = ("SELECT *, 1 AS today FROM jobs WHERE status='scored' AND score >= ? "
+            sql = ("SELECT *, 1 AS today FROM jobs WHERE status='scored' AND blocked IS NULL AND score >= ? "
                    "ORDER BY score DESC, posted_at DESC")
             params = (args.min_score,)
         older = 0
         for j in conn.execute(sql, params).fetchall():
             if per_co.get(j["company"], 0) >= 2:
+                continue
+            if j["score"] < COMPANY_MIN_SCORE.get(j["company"], 0):   # company limits applications
                 continue
             role = role_key(j["company"], j["title"])
             if role in seen_roles:  # same role posted in several locations: keep the best-scored one
@@ -561,7 +635,7 @@ def main():
         # one line per role: the same posting in other locations is counted, not listed
         shown, others = {}, {}
         for j in conn.execute("SELECT id, score, company, title, country, score_reason FROM jobs "
-                              "WHERE status IN ('scored','queued') ORDER BY score DESC"):
+                              "WHERE status IN ('scored','queued') AND blocked IS NULL ORDER BY score DESC"):
             role = role_key(j["company"], j["title"])
             if role in shown:
                 others[role] = others.get(role, 0) + 1

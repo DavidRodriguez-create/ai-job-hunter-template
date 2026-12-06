@@ -89,6 +89,7 @@ MIGRATIONS = [
     ("form_status", "TEXT"),       # ready | needs_you | unknown: can the form be filled without a login?
     ("form_info", "TEXT"),         # JSON: ATS, required custom questions, reason if needs_you
     ("apply_attempts", "INTEGER DEFAULT 0"),
+    ("blocked", "TEXT"),           # why you can't take the job (no right to work, a language): never queued
 ]
 
 

@@ -6,6 +6,8 @@
 # Workday, Amazon, Jibe and Eightfold sites need an account to apply: see docs/apply.md#company-portals.
 # Check new entries with:  python scripts/fetch_jobs.py --probe --only <name>
 # Set enabled = false to pause one.
+# Set min_score = 90 for a company that limits how often you can apply (e.g. "3 applications per 90 days"):
+# its jobs are then queued only when they score that much.
 
 # --- Data / streaming / infra (closest to your stack)
 [[company]]
@@ -77,11 +79,13 @@ slug = "adyen"
 
 [[company]]
 name = "Coinbase"
+min_score = 90  # max 3 applications per 6 months: only queue its best matches
 ats = "greenhouse"
 slug = "coinbase"
 
 [[company]]
 name = "Robinhood"
+min_score = 90  # max 3 applications per 90 days: only queue its best matches
 ats = "greenhouse"
 slug = "robinhood"
 
@@ -169,6 +173,7 @@ slug = "instacart"
 
 [[company]]
 name = "Figma"
+min_score = 90  # max 5 applications per 30 days: only queue its best matches
 ats = "greenhouse"
 slug = "figma"
 
@@ -430,6 +435,7 @@ slug = "software-development"
 
 [[company]]
 name = "Microsoft"
+min_score = 90  # limits applications per month: only queue its best matches
 ats = "eightfold"
 slug = "https://apply.careers.microsoft.com/careers?domain=microsoft.com&profession=software engineering"
 

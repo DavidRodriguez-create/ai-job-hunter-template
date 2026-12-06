@@ -40,7 +40,7 @@ Open each file in `profile/` with any text editor and replace the examples. Star
 |---|---|---|
 | 1 | `resume_master.md` | Everything true about your experience. Add numbers wherever you can. |
 | 2 | `answers.toml` | Name, email, phone, LinkedIn, notice period… |
-| 3 | `preferences.toml` | Roles, your skills, countries in order of priority, where you can work without a visa, languages you speak |
+| 3 | `preferences.toml` | Roles, your skills, countries in order of priority, your citizenship (it tells where you need a visa), languages you speak |
 | 4 | `cv_base.json` | Your default CV (same facts as resume_master.md, in CV form) |
 | 5 | `finances.toml` | *Optional*, only for the [worth-it check](worth-it.md) |
 

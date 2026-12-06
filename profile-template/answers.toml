@@ -22,7 +22,7 @@ earliest_start = ""            # e.g. "1 month after offer"
 nationality = ""
 willing_to_relocate = true
 # Work authorization and visa sponsorship are answered per job country, from
-# preferences.toml → [visa] work_without_visa / needs_sponsorship.
+# preferences.toml → [visa] citizenship / also_allowed.
 
 [salary]
 current_gross = 0

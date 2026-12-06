@@ -44,13 +44,14 @@ Ask, in one or two messages:
 1. Which **roles** do they want (titles)? Anything to avoid?
 2. Which **skills** do they have (core), and which would they like to learn (stretch)?
 3. Which **countries**, in order of priority? Remote OK?
-4. **Citizenship / work permits**: where can they already work without a visa? Where would they need sponsorship?
+4. **Citizenship**: which passports do they hold? Any other right to work (green card, permanent residence)?
+   The scripts work out from this where they need a visa (EU/EEA/Swiss citizens: free in all of them).
 5. Which **languages** do they speak (and level)?
 6. **Notice period**, earliest start, willing to relocate?
 7. Optional: current salary and currency (only for forms and the worth-it check; they can skip).
 
 Write **`profile/preferences.toml`** (roles → `title_include_any`/`exclude_title_words`, skills → `[stack]`,
-programming languages from the CV → `[stack] languages`, countries → `[locations]`, visa → `[visa]`,
+programming languages from the CV → `[stack] languages`, countries → `[locations]`, passports → `[visa] citizenship` (country names, e.g. `["Germany"]`), other permits → `[visa] also_allowed`,
 spoken languages → `languages_spoken`; keep the template's `[domains]` unless that specialist area is what they
 want, e.g. delete `[domains.security]` for a security engineer) and **`profile/answers.toml`**.
 Country names must match the ones in `scripts/fetch_jobs.py` → `COUNTRY_HINTS` (e.g. "United States",

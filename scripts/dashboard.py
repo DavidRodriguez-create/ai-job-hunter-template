@@ -43,18 +43,18 @@ def rows(conn, sql, args=()):
 _STACK_CACHE: dict = {}
 
 
-def stack_hits(conn) -> list[dict]:
+def stack_hits(conn, where: str = "status != 'closed'") -> list[dict]:
     """Jobs mentioning each stack keyword (whole words: 'Scala' doesn't match 'scalable').
     Scanning every description is the slow part, so it's cached until the jobs table changes."""
-    key = conn.execute("SELECT COUNT(*), MAX(fetched_at), SUM(status='closed') FROM jobs").fetchone()
-    key = tuple(key)
+    key = tuple(conn.execute("SELECT COUNT(*), MAX(fetched_at), SUM(status='closed'), COUNT(blocked) FROM jobs").fetchone())
+    key = (key, where)
     if _STACK_CACHE.get("key") == key:
         return _STACK_CACHE["val"]
     words = PREFS["stack"]["core"] + PREFS["stack"].get("stretch", [])
     canon = {w.lower(): w for w in words}
     rx = re.compile(r"(?<![\w])(" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?![\w])", re.I)
     counts = dict.fromkeys(words, 0)
-    for (title, desc) in conn.execute("SELECT title, description FROM jobs WHERE status != 'closed'"):
+    for (title, desc) in conn.execute(f"SELECT title, description FROM jobs WHERE {where}"):
         for w in {m.lower() for m in rx.findall(f"{title}\n{desc or ''}")}:
             counts[canon[w]] += 1
     core = set(PREFS["stack"]["core"])
@@ -63,7 +63,35 @@ def stack_hits(conn) -> list[dict]:
     return val
 
 
-def stats(conn) -> dict:
+# Insights filters: when the job was found, and whether you can take it (score_jobs.py blockers)
+PERIODS = {"7": "-7 days", "30": "-30 days", "all": None}
+SCOPES = {"open": "blocked IS NULL", "blocked": "blocked IS NOT NULL", "all": "1"}
+
+
+def blocked_type(reason: str) -> str:
+    """'no visa sponsorship or citizens only (United States)' -> 'No right to work'; 'needs Japanese' -> 'Japanese'.
+    A job blocked for both reasons is its own slice."""
+    kinds = {"No right to work" if r.startswith("no visa") else r.removeprefix("needs ") for r in reason.split("; ")}
+    return " + ".join(sorted(kinds))
+
+
+def blocked_types(conn, since: str) -> list[dict]:
+    counts: dict[str, int] = {}
+    for (reason,) in conn.execute(f"SELECT blocked FROM jobs WHERE blocked IS NOT NULL AND {since}"):
+        k = blocked_type(reason)
+        counts[k] = counts.get(k, 0) + 1
+    top = sorted(counts.items(), key=lambda x: -x[1])
+    rest = sum(n for _, n in top[5:])   # at most 5 colours, then "Other" (never a generated 6th hue)
+    return [{"k": k, "n": n} for k, n in top[:5]] + ([{"k": "Other", "n": rest}] if rest else [])
+
+
+def stats(conn, q: dict | None = None) -> dict:
+    q = q or {}
+    period = q.get("period") if q.get("period") in PERIODS else "30"
+    scope = q.get("scope") if q.get("scope") in SCOPES else "open"
+    since = f"fetched_at >= datetime('now', '{PERIODS[period]}')" if PERIODS[period] else "1"
+    # charts: jobs found in the period, still open, of the chosen kind (whitelisted SQL, never user text)
+    chart = f"status != 'closed' AND {since} AND {SCOPES[scope]}"
     one = lambda sql, a=(): conn.execute(sql, a).fetchone()[0]
     by_status = {r["status"]: r["n"] for r in rows(conn, "SELECT status, COUNT(*) n FROM jobs GROUP BY status")}
     applied_ever = one("SELECT COUNT(DISTINCT job_id) FROM events WHERE to_status='applied'")
@@ -71,7 +99,17 @@ def stats(conn) -> dict:
                     "AND job_id IN (SELECT job_id FROM events WHERE to_status='applied')")
     tiers = PREFS["locations"]
     open_ = "status != 'closed'"
+    fetched = conn.execute(f"SELECT COUNT(*), COUNT(blocked) FROM jobs WHERE {since}").fetchone()
+    # the pipeline counts the jobs found in the period, of the chosen kind (eligible by default)
+    pipe = {r["status"]: r["n"] for r in rows(conn, f"SELECT status, COUNT(*) n FROM jobs "
+                                                     f"WHERE {since} AND {SCOPES[scope]} GROUP BY status")}
+    # all time: from the first day anything happened
+    days = 7 if period == "7" else 30 if period == "30" else (
+        one("SELECT CAST(julianday(date('now')) - julianday(date(MIN(at))) AS INT) + 1 FROM events") or 1)
     return {
+        "period": period, "scope": scope, "days": days,
+        "fetched": {"total": fetched[0], "blocked": fetched[1], "ok": fetched[0] - fetched[1],
+                    "types": blocked_types(conn, since)},
         "kpi": {
             "open": one(f"SELECT COUNT(*) FROM jobs WHERE {open_}"),
             "new_24h": one("SELECT COUNT(*) FROM jobs WHERE fetched_at >= datetime('now','-1 day')"),
@@ -83,29 +121,30 @@ def stats(conn) -> dict:
             "with_salary": one(f"SELECT COUNT(*) FROM jobs WHERE salary_min IS NOT NULL AND {open_}"),
         },
         "pipeline": {
-            "acted": [{"k": s, "n": by_status.get(s, 0)} for s in PIPELINE],
-            "new": by_status.get("new", 0),
-            "scored": by_status.get("scored", 0),
-            "closed": by_status.get("closed", 0),
+            "acted": [{"k": s, "n": pipe.get(s, 0)} for s in PIPELINE],
+            "new": pipe.get("new", 0),
+            "scored": pipe.get("scored", 0),
+            "closed": pipe.get("closed", 0),
         },
         "by_country": [dict(r, tier=1 if r["k"] in tiers.get("tier1", []) else
                             2 if r["k"] in tiers.get("tier2", []) else 3)
                        for r in rows(conn, f"SELECT COALESCE(country,'Unknown') k, COUNT(*) n FROM jobs "
-                                           f"WHERE {open_} GROUP BY 1 ORDER BY n DESC")],
-        "by_company": rows(conn, f"SELECT company k, COUNT(*) n FROM jobs WHERE {open_} "
+                                           f"WHERE {chart} GROUP BY 1 ORDER BY n DESC")],
+        "by_company": rows(conn, f"SELECT company k, COUNT(*) n FROM jobs WHERE {chart} "
                                  "GROUP BY 1 ORDER BY n DESC LIMIT 20"),
-        "per_day": rows(conn, """
-            SELECT date(at) d,
-                   SUM(to_status='new') found,
-                   SUM(to_status='applied') applied
-            FROM events WHERE at >= date('now','-30 day') GROUP BY 1 ORDER BY 1"""),
+        "per_day": rows(conn, f"""
+            SELECT date(e.at) d,
+                   SUM(e.to_status='new') found,
+                   SUM(e.to_status='applied') applied
+            FROM events e JOIN jobs j ON j.id = e.job_id
+            WHERE e.at >= date('now', ?) AND {SCOPES[scope]} GROUP BY 1 ORDER BY 1""", (f"-{days - 1} day",)),
         "salary": rows(conn, f"""
             SELECT currency k, COUNT(*) n, CAST(MIN(salary_min) AS INT) lo,
                    CAST(AVG((salary_min + COALESCE(salary_max, salary_min)) / 2) AS INT) mid,
                    CAST(MAX(COALESCE(salary_max, salary_min)) AS INT) hi
-            FROM jobs WHERE salary_min >= 1000 AND currency IS NOT NULL AND {open_}
+            FROM jobs WHERE salary_min >= 1000 AND currency IS NOT NULL AND {chart}
             GROUP BY 1 ORDER BY n DESC"""),
-        "stack": stack_hits(conn),
+        "stack": stack_hits(conn, chart),
         "last_run": rows(conn, """SELECT MAX(finished_at) at, SUM(fetched) fetched, SUM(new_jobs) new,
                                   SUM(errors IS NOT NULL) errors
                                   FROM runs WHERE finished_at >= (SELECT datetime(MAX(finished_at), '-10 minutes') FROM runs)"""),
@@ -146,8 +185,11 @@ def jobs(conn, q: dict) -> dict:
             args.append(q[key])
     status = q.get("status", "")
     if status == "":  # default view: things still worth looking at
-        where.append(f"status NOT IN ({','.join('?' * len(HIDDEN_BY_DEFAULT))})")
+        where.append(f"status NOT IN ({','.join('?' * len(HIDDEN_BY_DEFAULT))}) "
+                     "AND (blocked IS NULL OR status NOT IN ('new','scored'))")   # keep blocked jobs you acted on
         args += HIDDEN_BY_DEFAULT
+    elif status == "blocked":  # not a status: jobs you can't take (no right to work, a language), see score_jobs.py
+        where.append("blocked IS NOT NULL AND status != 'closed'")
     elif status != "all":
         where.append("status = ?")
         args.append(status)
@@ -169,7 +211,7 @@ def jobs(conn, q: dict) -> dict:
     pages = max((total + per - 1) // per, 1)
     page = min(page, pages)
     sql = (f"SELECT id, company, title, country, location, remote, url, status, score, "
-           f"salary_min, salary_max, currency, posted_at, viability_eur_month, cv_path FROM jobs "
+           f"salary_min, salary_max, currency, posted_at, viability_eur_month, cv_path, blocked FROM jobs "
            f"{where_sql} ORDER BY {order_by(q.get('sort'))} LIMIT ? OFFSET ?")
     return {"total": total, "page": page, "pages": pages, "per": per,
             "rows": rows(conn, sql, [*args, per, (page - 1) * per])}
@@ -320,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
                 html = PAGE.read_text(encoding="utf-8").replace("__TOKEN__", TOKEN)
                 return self._send(200, html.encode(), "text/html; charset=utf-8")
             if url.path == "/api/stats":
-                return self._json(stats(conn))
+                return self._json(stats(conn, q))
             if url.path == "/api/jobs":
                 return self._json(jobs(conn, q))
             if url.path == "/api/today":

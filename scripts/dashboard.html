@@ -111,6 +111,7 @@ input[type=search] { min-width: 220px; }
 button { cursor: pointer; } button:hover { border-color: var(--accent); }
 a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
 .pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+.pill.blocked { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
 .empty { color: var(--muted); padding: 20px 0; text-align: center; }
 /* Today panel */
 .today-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: baseline; }
@@ -218,7 +219,8 @@ a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: un
     <div class="filters">
       <input type="search" id="f-q" placeholder="Search title, company or description">
       <select id="f-status" title="Which job statuses to show">
-        <option value="" data-fixed>Active (hides skipped, rejected, closed)</option>
+        <option value="" data-fixed>Active (hides skipped, rejected, closed, blocked)</option>
+        <option value="blocked" data-fixed>Blocked (no right to work / language)</option>
         <option value="all" data-fixed>All jobs</option>
       </select>
       <select id="f-country"><option value="" data-fixed>All countries</option></select>
@@ -243,16 +245,32 @@ a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: un
   </div>
 
   <div class="tabpanel" id="panel-insights" role="tabpanel" hidden>
+  <div class="filters">
+    <select id="i-period" title="Jobs found in this period">
+      <option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="all">All time</option>
+    </select>
+    <select id="i-scope" title="Which jobs the charts below count">
+      <option value="open" selected>Eligible jobs (right to work + your languages)</option>
+      <option value="blocked">Blocked jobs (no right to work or a language you don't work in)</option>
+      <option value="all">All jobs</option>
+    </select>
+    <span class="sub" id="i-note"></span>
+  </div>
+
   <section class="grid2">
-    <div class="card"><h2>Pipeline · jobs you acted on</h2><div class="donut" id="pipeline"></div>
+    <div class="card" id="card-blocked"><h2>Blocked jobs · why</h2><div class="sub" id="fetched-sum"></div>
+      <div class="donut" id="blocked-types" style="margin-top:12px"></div>
+      <div class="sub" style="margin-top:12px">Blocked = you need a visa and the job won't sponsor (or is for citizens only),
+        or it requires a language you don't work in. Blocked jobs keep their score but are never listed.</div></div>
+    <div class="card" id="card-pipeline"><h2 id="pipeline-title">Pipeline · eligible jobs you acted on</h2><div class="donut" id="pipeline"></div>
       <div class="sub" id="pipeline-rest" style="margin-top:12px"></div></div>
-    <div class="card"><h2>Open jobs by country</h2><div class="bars" id="countries"></div>
+    <div class="card"><h2 id="country-title">Eligible jobs by country</h2><div class="bars" id="countries"></div>
       <div class="legend"><span><i style="background:var(--t1)"></i>Tier 1 target</span>
         <span><i style="background:var(--t2)"></i>Tier 2</span><span><i style="background:var(--t3)"></i>Other / remote</span></div></div>
   </section>
 
   <section class="grid2">
-    <div class="card"><h2>Activity · last 30 days</h2><div id="activity"></div>
+    <div class="card"><h2 id="activity-title">Activity · last 30 days</h2><div id="activity"></div>
       <div class="legend"><span><i style="background:var(--found)"></i>Jobs found</span>
         <span><i style="background:var(--accent)"></i>Applied</span></div></div>
     <div class="card"><h2>Your stack in open jobs</h2><div class="bars" id="stack"></div>
@@ -295,10 +313,10 @@ function bars(target, data, { color = () => "var(--accent)", onClick = null, lab
   }
 }
 
-function activity(data) {
+function activity(data, n = 30) {
   const box = $("activity"); box.replaceChildren();
   const days = [];
-  for (let i = 29; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push(d.toISOString().slice(0, 10)); }
+  for (let i = n - 1; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push(d.toISOString().slice(0, 10)); }
   const by = Object.fromEntries(data.map((r) => [r.d, r]));
   const W = 600, H = 180, pad = 24, bw = (W - pad) / days.length;
   const max = Math.max(1, ...days.map((d) => (by[d]?.found || 0)), ...days.map((d) => (by[d]?.applied || 0)));
@@ -316,7 +334,8 @@ function activity(data) {
       const rect = add("rect", { x: x + off + 1, y: H - h, width: Math.max(bw / 2 - 2, 1), height: h, fill: col, rx: 1 });
       const t = document.createElementNS(NS, "title"); t.textContent = `${d}: ${v} ${key}`; rect.append(t);
     }
-    if (i % 7 === 0 || i === days.length - 1) add("text", { x: x, y: H + 15 }).textContent = d.slice(5);
+    const step = Math.max(1, Math.round(n / 5)), last = days.length - 1;   // ~5 dates, never one on top of the last
+    if ((i % step === 0 && last - i >= step / 2) || i === last) add("text", { x: x, y: H + 15 }).textContent = d.slice(5);
   });
   box.append(svg);
 }
@@ -326,46 +345,67 @@ const PIPE_COLOR = { queued: "--s1", approved: "--s2", applied: "--s3", intervie
   rejected: "--out1", skipped: "--out2" };
 const PIPE_LABEL = { queued: "Listed to apply", approved: "Approved", applied: "Applied", interview: "Interview",
   offer: "Offer", rejected: "Rejected", skipped: "Skipped by you" };
-function pipeline(p) {
-  const box = $("pipeline"); box.replaceChildren();
-  const total = p.acted.reduce((a, d) => a + d.n, 0);
+// Donut with a legend of counts: identity never by color alone, and a click on a slice or a row runs onClick.
+// items: [{ k, label, n, color }] in a fixed order (colors follow the item, never its rank).
+function donut(box, items, unit, onClick = null) {
+  box.replaceChildren();
+  const total = items.reduce((a, d) => a + d.n, 0);
   const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", "0 0 100 100");
-  svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `Pipeline: ${total} jobs you acted on`);
+  svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `${fmt(total)} ${unit}: ` + items.map((d) => `${d.label} ${d.n}`).join(", "));
   const add = (tag, a) => { const n = document.createElementNS(NS, tag); for (const k in a) n.setAttribute(k, a[k]); svg.append(n); return n; };
   const R = 48, r = 31, pt = (rad, a) => [50 + rad * Math.sin(a), 50 - rad * Math.cos(a)];
   if (!total) add("circle", { cx: 50, cy: 50, r: (R + r) / 2, fill: "none", stroke: "var(--line)", "stroke-width": R - r });
   let a0 = 0;
-  for (const d of p.acted.filter((d) => d.n)) {
+  for (const d of items.filter((d) => d.n)) {
     const a1 = a0 + (2 * Math.PI * d.n) / total, big = a1 - a0 > Math.PI ? 1 : 0;
     // one slice = whole circle: draw it as two halves so the arc isn't empty
     const seg = d.n === total ? [[0, Math.PI], [Math.PI, 2 * Math.PI]] : [[a0, a1]];
     for (const [s0, s1] of seg) {
       const b = seg.length > 1 ? 0 : big, [x0, y0] = pt(R, s0), [x1, y1] = pt(R, s1), [x2, y2] = pt(r, s1), [x3, y3] = pt(r, s0);
       const path = add("path", { d: `M${x0},${y0} A${R},${R} 0 ${b} 1 ${x1},${y1} L${x2},${y2} A${r},${r} 0 ${b} 0 ${x3},${y3} Z`,
-        fill: `var(${PIPE_COLOR[d.k]})`, stroke: "var(--panel)", "stroke-width": 1 });
+        fill: d.color, stroke: "var(--panel)", "stroke-width": 1 });
       const t = document.createElementNS(NS, "title");
-      t.textContent = `${PIPE_LABEL[d.k]}: ${fmt(d.n)} (${Math.round((100 * d.n) / total)}%). Click to list them.`;
-      path.append(t); path.addEventListener("click", () => setFilter("f-status", d.k));
+      t.textContent = `${d.label}: ${fmt(d.n)} (${Math.round((100 * d.n) / total)}%)` + (onClick ? ". Click to list them." : "");
+      path.append(t);
+      if (onClick) path.addEventListener("click", () => onClick(d)); else path.style.cursor = "default";
     }
     a0 = a1;
   }
   add("text", { x: 50, y: 52, "text-anchor": "middle", "dominant-baseline": "middle", class: "mid" }).textContent = fmt(total);
-  add("text", { x: 50, y: 66, "text-anchor": "middle", class: "unit" }).textContent = "jobs";
-  // legend with counts: identity never by color alone, and each row filters the jobs list
+  add("text", { x: 50, y: 66, "text-anchor": "middle", class: "unit" }).textContent = unit;
   const list = el("div", { class: "dlist" });
-  for (const d of p.acted) {
+  for (const d of items) {
     const zero = d.n ? "" : " zero";
-    list.append(el("i", { style: `background:var(${PIPE_COLOR[d.k]})` + (d.n ? "" : ";opacity:.35") }),
-      el("span", { class: "lab" + zero, text: PIPE_LABEL[d.k], title: `List the ${d.k} jobs`, onclick: () => setFilter("f-status", d.k) }),
+    list.append(el("i", { style: `background:${d.color}` + (d.n ? "" : ";opacity:.35") }),
+      el("span", { class: "lab" + zero, text: d.label, ...(onClick ? { onclick: () => onClick(d) } : { style: "cursor:default;text-decoration:none" }) }),
       el("span", { class: "num" + zero, text: fmt(d.n) }),
       el("span", { class: "pct", text: total && d.n ? Math.round((100 * d.n) / total) + "%" : "" }));
   }
   box.append(svg, list);
+  return total;
+}
+
+function pipeline(p) {
+  const total = donut($("pipeline"), p.acted.map((d) => ({ k: d.k, label: PIPE_LABEL[d.k], n: d.n, color: `var(${PIPE_COLOR[d.k]})` })),
+    "jobs", (d) => setFilter("f-status", d.k));
   const seen = p.scored + total;
   $("pipeline-rest").textContent = `Not in the chart: ${fmt(p.scored)} scored jobs that didn't make your list` +
     (seen ? ` (${fmt(total)} of ${fmt(seen)} did, ${(100 * total / seen).toFixed(1)}%)` : "") +
     ` · ${fmt(p.closed)} postings closed by the company` + (p.new ? ` · ${fmt(p.new)} waiting to be scored` : "") + ".";
+}
+
+// Why fetched jobs are blocked. The 5 categorical colors in a fixed order, then "Other" in gray.
+const TYPE_COLOR = ["--s1", "--s2", "--s3", "--s4", "--s5"];
+const PERIOD_TEXT = { 7: "in the last 7 days", 30: "in the last 30 days", all: "since you started" };
+function blockedTypes(f, period) {
+  const pct = (n) => f.total ? ` (${Math.round(100 * n / f.total)}%)` : "";
+  $("fetched-sum").textContent = `${fmt(f.total)} jobs fetched ${PERIOD_TEXT[period]}: ${fmt(f.blocked)} blocked${pct(f.blocked)}, ` +
+    `${fmt(f.ok)} eligible${pct(f.ok)}. Why the blocked ones are blocked:`;
+  donut($("blocked-types"), f.types.map((d, i) => ({ k: d.k, label: d.k === "No right to work" ? "No right to work (visa)" :
+    d.k === "Other" ? "Other" : d.k.includes("+") ? d.k : `Needs ${d.k}`, n: d.n,
+    color: d.k === "Other" ? "var(--out1)" : `var(${TYPE_COLOR[i]})` })), "blocked",
+    () => setFilter("f-status", "blocked"));
 }
 
 function salary(data) {
@@ -396,15 +436,27 @@ function fillSelect(id, values) {
 }
 
 let STATUSES = [];
+const SCOPE_TEXT = { open: "eligible jobs", blocked: "blocked jobs", all: "all jobs" };
+const SCOPE_TITLE = { open: "Eligible jobs", blocked: "Blocked jobs", all: "Open jobs" };
+let STATS_SEQ = 0;
 async function loadStats() {
-  const s = await (await fetch("/api/stats")).json();
+  const p = new URLSearchParams({ period: $("i-period").value, scope: $("i-scope").value }), seq = ++STATS_SEQ;
+  const s = await (await fetch("/api/stats?" + p)).json();
+  if (seq !== STATS_SEQ) return;   // the switches changed again while this was loading: a newer answer is coming
   STATUSES = s.filters.statuses;
   kpis(s.kpi);
   pipeline(s.pipeline);
+  blockedTypes(s.fetched, s.period);
+  $("i-note").textContent = `Charts: open ${SCOPE_TEXT[s.scope]} found ${PERIOD_TEXT[s.period]}.`;
+  $("card-blocked").hidden = s.scope === "open";     // the blocked view explains the blocks,
+  $("card-pipeline").hidden = s.scope === "blocked"; // the eligible view tracks what you did with the rest
+  $("country-title").textContent = `${SCOPE_TITLE[s.scope]} by country`;
+  $("pipeline-title").textContent = `Pipeline · ${s.scope === "all" ? "jobs" : "eligible jobs"} you acted on`;
+  $("activity-title").textContent = `Activity · last ${s.days} days`;
   bars("countries", s.by_country, { color: (d) => `var(--t${d.tier})`, onClick: (d) => setFilter("f-country", d.k) });
   bars("companies", s.by_company, { onClick: (d) => setFilter("f-company", d.k) });
   bars("stack", s.stack, { color: (d) => d.core ? "var(--accent)" : "var(--t2)" });
-  activity(s.per_day);
+  activity(s.per_day, s.days);
   salary(s.salary);
   const r = s.last_run[0] || {};
   $("lastrun").textContent = r.at ? `Last fetch ${r.at} UTC · ${fmt(r.fetched)} postings scanned · ${fmt(r.new)} new` +
@@ -413,6 +465,8 @@ async function loadStats() {
   fillSelect("f-country", s.filters.countries);
   fillSelect("f-company", s.filters.companies);
 }
+
+for (const id of ["i-period", "i-scope"]) $(id).addEventListener("change", loadStats);
 
 // A click on a chart: open the Jobs tab with that filter on.
 function setFilter(id, v) {
@@ -572,7 +626,8 @@ async function loadJobs({ keepPage = false } = {}) {
     const sal = j.salary_min ? `${fmt(j.salary_min)}${j.salary_max && j.salary_max !== j.salary_min ? "–" + fmt(j.salary_max) : ""} ${j.currency || ""}` : "";
     tb.append(el("tr", {},
       el("td", { class: "co", text: j.company, title: j.company }),
-      el("td", { class: "ttl", title: j.title }, title, j.remote ? el("span", { text: " " }) : "", j.remote ? el("span", { class: "pill", text: "remote" }) : ""),
+      el("td", { class: "ttl", title: j.title }, title, j.remote ? el("span", { text: " " }) : "", j.remote ? el("span", { class: "pill", text: "remote" }) : "",
+        j.blocked ? el("span", { text: " " }) : "", j.blocked ? el("span", { class: "pill blocked", text: "blocked", title: j.blocked }) : ""),
       el("td", { class: "hide-sm", text: j.country || j.location || "" , title: j.location || "" }),
       el("td", { class: "n hide-sm", text: j.score == null ? "—" : Math.round(j.score) }),
       el("td", { class: "n hide-sm", text: sal }),

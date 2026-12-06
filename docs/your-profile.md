@@ -25,7 +25,8 @@ Click a file name below to see its example.
 ```toml
 tier1 = ["Switzerland", "Norway", "United States", "Canada", "Japan"]
 ```
-If you can already work there without a visa, also add it to `work_without_visa` under `[visa]`.
+You don't need to say where you need a visa: it comes from `citizenship` under `[visa]`. If you can already work
+in a country without being a citizen (green card, permanent residence), add it to `also_allowed` under `[visa]`.
 Supported country names are listed in [find jobs](find-jobs.md#countries).
 
 **Rate one city higher than its country.** For example, your country is in `also_current` but its capital

@@ -14,13 +14,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import db  # noqa: E402
+import visa  # noqa: E402  (where you can work without a visa, from your citizenship)
 
 ROOT = Path(__file__).resolve().parent.parent
 ANS = tomllib.loads((ROOT / "profile" / "answers.toml").read_text(encoding="utf-8"))
-PREFS = tomllib.loads((ROOT / "profile" / "preferences.toml").read_text(encoding="utf-8"))
-NEEDS_VISA = set(PREFS["visa"]["needs_sponsorship"])
-# Countries where you can already work without a visa (preferences.toml → [visa] work_without_visa)
-FREE_MOVEMENT = set(PREFS["visa"].get("work_without_visa", []))
 
 
 def salary_answers(job, s: dict) -> tuple[str, dict | None]:
@@ -49,7 +46,7 @@ def postal_answer(job, i: dict) -> str:
 def packet(job) -> dict:
     i, w, s = ANS["identity"], ANS["work"], ANS["salary"]
     country = job["country"]
-    authorized = country in FREE_MOVEMENT
+    authorized = visa.can_work(country)
     salary_text, salary_numbers = salary_answers(job, s)
     return {
         "job": f"#{job['id']} {job['company']} — {job['title']} ({job['location']})",
@@ -63,13 +60,13 @@ def packet(job) -> dict:
             "email": i["email"], "phone": i["phone"],
             "location": i["location"], "postal_code": postal_answer(job, i),
             "linkedin": i["linkedin"], "github": i["github"], "website": i["portfolio"],
-            "countries_with_right_to_work": ", ".join(c for c in sorted(FREE_MOVEMENT) if not c.startswith("Remote")),
+            "countries_with_right_to_work": ", ".join(c for c in sorted(visa.FREE) if not c.startswith("Remote")),
             "current_company": w["current_company"], "current_title": w["current_title"],
             "years_experience": w["years_experience"],
             "authorized_to_work_in_job_country": "Yes" if authorized else
-                ("No" if country in NEEDS_VISA else "ASK"),
+                ("No" if visa.needs_visa(country) else "ASK"),
             "requires_visa_sponsorship": "No" if authorized else
-                ("Yes" if country in NEEDS_VISA else "ASK"),
+                ("Yes" if visa.needs_visa(country) else "ASK"),
             "willing_to_relocate": "Yes" if w["willing_to_relocate"] else "No",
             "notice_period": w["notice_period"], "earliest_start": w["earliest_start"],
             "salary_expectation": salary_text,                 # for text fields
